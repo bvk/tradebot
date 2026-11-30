@@ -679,6 +679,13 @@ func (c *Client) RenewAccessToken(ctx context.Context) error {
 	io.Copy(io.Discard, httpResp.Body)
 	httpResp.Body.Close()
 	if httpResp.StatusCode != http.StatusOK {
+		// A 401 means the token is dead (expired past midnight ET or revoked),
+		// as opposed to a transient server/network failure. Wrap ErrPermission
+		// so callers can tell the two apart and decide whether a full relogin
+		// is warranted rather than a plain retry.
+		if httpResp.StatusCode == internal.StatusUnauthorized {
+			return fmt.Errorf("etrade: renew_access_token returned HTTP %d: %w", httpResp.StatusCode, os.ErrPermission)
+		}
 		return fmt.Errorf("etrade: renew_access_token returned HTTP %d", httpResp.StatusCode)
 	}
 	return nil
@@ -1499,13 +1506,42 @@ func (c *Client) goLogin(ctx context.Context) {
 
 	failed := false
 	for ctxutil.Sleep(ctx, time.Hour); ctx.Err() == nil; ctxutil.Sleep(ctx, time.Hour) {
-		if err := c.relogin(ctx); err != nil {
-			slog.Error("etrade: could not complete periodic login (will retry)", "err", err)
-			if c.opts.Messenger != nil {
-				failed = true
-				c.opts.Messenger.SendMessage(ctx, time.Now(), "E*TRADE client has failed to authenticate automatically: %v", err)
-			}
+		// This loop is the explicit owner of re-login. A full browser login
+		// runs E*TRADE's Akamai bot detection, so doing it on a fixed hourly
+		// timer -- even while the current token still worked -- burned the
+		// "remember this device" trust and drew login throttling, eventually
+		// forcing a manual MFA to recover. So log in only when the token is
+		// actually dead.
+		//
+		// RenewAccessToken is the liveness probe because, unlike the account
+		// GET operations, it does not itself trigger a relogin. Keeping relogin
+		// here and explicit (rather than as a hidden side effect of a probe) is
+		// what will let the 401-path relogins in those operations be removed
+		// later, leaving this loop the single place a browser login happens.
+		err := c.RenewAccessToken(ctx)
+		if ctx.Err() != nil {
+			return
+		}
+		if err != nil && !errors.Is(err, os.ErrPermission) {
+			// Transient server/network failure: the token is still valid, so do
+			// not launch a browser login; retry on the next tick.
+			slog.Warn("etrade: token renewal check failed (will retry)", "err", err)
 			continue
+		}
+		if err != nil {
+			// The token is dead -- re-login explicitly. It expiring despite the
+			// periodic renewal is worth recording, since it is what triggers a
+			// browser login. relogin's own backoff and coalescing keep this from
+			// becoming a retry storm.
+			slog.Warn("etrade: access token is no longer valid; re-logging in", "err", err)
+			if rerr := c.relogin(ctx); rerr != nil {
+				slog.Error("etrade: could not complete periodic login (will retry)", "err", rerr)
+				if c.opts.Messenger != nil {
+					failed = true
+					c.opts.Messenger.SendMessage(ctx, time.Now(), "E*TRADE client has failed to authenticate automatically: %v", rerr)
+				}
+				continue
+			}
 		}
 		if failed {
 			failed = false
