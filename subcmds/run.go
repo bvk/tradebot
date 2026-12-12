@@ -27,6 +27,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/bvk/tradebot/analytics"
 	"github.com/bvk/tradebot/ctxutil"
 	"github.com/bvk/tradebot/daemonize"
 	"github.com/bvk/tradebot/gobs"
@@ -67,8 +68,12 @@ type Run struct {
 	xvncPort    int
 	xvncDisplay int
 
-	secretsPath string
-	dataDir     string
+	secretsPath             string
+	dataDir                 string
+	analyticsListen         string
+	analyticsTokenFile      string
+	analyticsAlertWebhook   string
+	analyticsAlertTokenFile string
 }
 
 func (c *Run) Command() (string, *flag.FlagSet, cli.CmdFunc) {
@@ -85,6 +90,10 @@ func (c *Run) Command() (string, *flag.FlagSet, cli.CmdFunc) {
 	fset.DurationVar(&c.maxHttpClientTimeout, "max-http-client-timeout", 30*time.Second, "default max timeout for http requests")
 	fset.StringVar(&c.secretsPath, "secrets-file", "", "path to credentials file")
 	fset.StringVar(&c.dataDir, "data-dir", defaults.DataDir(), "path to the data directory")
+	fset.StringVar(&c.analyticsListen, "analytics-listen", "", "private analytics API loopback address; disabled when empty")
+	fset.StringVar(&c.analyticsTokenFile, "analytics-token-file", "", "owner-only bearer token file for the private analytics API")
+	fset.StringVar(&c.analyticsAlertWebhook, "analytics-alert-webhook", "", "optional HTTPS webhook for private analytics alerts")
+	fset.StringVar(&c.analyticsAlertTokenFile, "analytics-alert-webhook-token-file", "", "optional bearer token file for the analytics alert webhook")
 	fset.StringVar(&c.logDir, "log-dir", defaults.LogDir(), "path to the logs directory")
 	fset.StringVar(&c.logName, "log-name", "tradebot", "application name prefix for the log files")
 	fset.StringVar(&c.waitforHostPorts, "waitfor-host-ports", "api.coinex.com:443,api.coinbase.com:443", "startup waits till all host:port become reachable")
@@ -375,6 +384,22 @@ func (c *Run) run(ctx context.Context, args []string) error {
 		return err
 	}
 	defer trader.Close()
+	// The wrapper only records normalized outcomes after Tradebot has made the
+	// normal exchange call. It does not open a listener or change execution.
+	trader.SetAnalyticsTelemetry(analytics.NewTelemetry(db))
+
+	reporter, err := newAnalyticsReporter(trader, c.analyticsAlertWebhook, c.analyticsAlertTokenFile)
+	if err != nil {
+		return err
+	}
+	collector := startAnalyticsCollector(ctx, db, reporter.Report)
+	privateAnalytics, err := startPrivateAnalytics(ctx, c.analyticsListen, c.analyticsTokenFile, collector.Provider)
+	if err != nil {
+		return err
+	}
+	if privateAnalytics != nil {
+		defer privateAnalytics.Close()
+	}
 
 	if c.xvncDisplay != 0 {
 		trader.SetDisplayRunner(vncServer)

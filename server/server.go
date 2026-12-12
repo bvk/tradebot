@@ -18,6 +18,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/bvk/tradebot/analytics"
 	"github.com/bvk/tradebot/api"
 	"github.com/bvk/tradebot/coinbase"
 	"github.com/bvk/tradebot/coinex"
@@ -121,6 +122,11 @@ type Server struct {
 
 	telegramClient *telegram.Client
 
+	// analyticsTelemetry is optional and only enabled when the private
+	// analytics listener is configured. It decorates job products; it never
+	// participates in order execution or changes its result.
+	analyticsTelemetry *analytics.Telemetry
+
 	// alertFreezeDeadlineMap holds unique alert key representing an alert to an
 	// expiry timestamp before which that specific alert must be suppressed
 	// because it was already sent to the user.
@@ -221,11 +227,24 @@ func (s *Server) SetDisplayRunner(v exchange.DisplayRunner) {
 	s.displayRunner = v
 }
 
+// SetAnalyticsTelemetry enables sanitized lifecycle records for products used
+// by Tradebot jobs. Call it during service initialization, before jobs start.
+func (s *Server) SetAnalyticsTelemetry(v *analytics.Telemetry) {
+	s.analyticsTelemetry = v
+}
+
 func (s *Server) HandlerMap() map[string]http.Handler {
 	return maps.Clone(s.handlerMap)
 }
 
 func (s *Server) Runtime(product exchange.Product) *trader.Runtime {
+	return s.runtime("", product)
+}
+
+func (s *Server) runtime(jobID string, product exchange.Product) *trader.Runtime {
+	if s.analyticsTelemetry != nil && jobID != "" {
+		product = s.analyticsTelemetry.WrapProduct(jobID, product)
+	}
 	account := s.accountMap[strings.ToLower(product.AccountName())]
 	return &trader.Runtime{
 		Account:   account,
