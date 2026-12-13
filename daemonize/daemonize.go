@@ -1,5 +1,7 @@
 // Copyright (c) 2023 BVK Chaitanya
 
+//go:build !windows
+
 package daemonize
 
 import (
@@ -12,15 +14,9 @@ import (
 	"os/signal"
 	"path/filepath"
 	"syscall"
-	"time"
 
 	"golang.org/x/sys/unix"
 )
-
-// HealthChecker is a function that checks for successfull initialization of
-// the background process. It is run only in the parent after respawning itself
-// as a child that turns into the background process.
-type HealthChecker = func(ctx context.Context, child *os.Process) (retry bool, err error)
 
 // Daemonize respawns the current program in background with the same
 // command-line arguments. Daemonize is intended to turn a program invoked from
@@ -130,16 +126,4 @@ func daemonizeChild(envkey string) error {
 
 	log.SetOutput(io.Discard)
 	return nil
-}
-
-func retryCheck(ctx context.Context, proc *os.Process, check HealthChecker) (retry bool, err error) {
-	for retry, err = check(ctx, proc); retry && ctx.Err() == nil; retry, err = check(ctx, proc) {
-		if err != nil {
-			log.Printf("warning: background process is not yet initialized (retrying): %v", err)
-			sctx, scancel := context.WithTimeout(ctx, time.Second)
-			<-sctx.Done()
-			scancel()
-		}
-	}
-	return
 }

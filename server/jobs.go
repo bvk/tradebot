@@ -49,7 +49,7 @@ func (s *Server) makeJobFunc(v trader.Trader) job.Func {
 		s.jobMap.Store(uid, v)
 		defer s.jobMap.Delete(uid)
 
-		return v.Run(ctx, s.Runtime(product))
+		return v.Run(ctx, s.runtime(uid, product))
 	}
 }
 

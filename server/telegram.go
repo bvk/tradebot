@@ -14,7 +14,6 @@ import (
 	"path/filepath"
 	"runtime/debug"
 	"strings"
-	"syscall"
 	"time"
 
 	"github.com/bvk/tradebot/telegram"
@@ -226,11 +225,8 @@ func (s *Server) upgradeCmd(ctx context.Context, args []string) error {
 	}
 
 	runCmd := exec.Command(binPath, "run", "-restart", "-background")
-	runCmd.SysProcAttr = &syscall.SysProcAttr{
-		Setsid: true,
-	}
 	slog.Info("restarting with installed version", "target", target, "binPath", binPath)
-	if err := runCmd.Start(); err != nil {
+	if err := startDetached(runCmd); err != nil {
 		return fmt.Errorf("could not start the installed binary: %w", err)
 	}
 	go func() {
